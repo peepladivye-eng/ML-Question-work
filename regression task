@@ -1,0 +1,127 @@
+# Used Car Price Prediction - template
+# Requirements: pandas, numpy, matplotlib, seaborn, scikit-learn, xgboost (optional)
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+# 1. Load
+df = pd.read_csv('used_cars_simplified.csv')  # update path
+
+# Quick peek
+print(df.shape)
+print(df.head())
+
+# 2. Basic cleaning
+# Convert types
+numeric_cols = ['model_year','mileage','engine_displacement_l','engine_cylinders','price']
+categorical_cols = ['brand','model','fuel_type','transmission_type','ext_col','int_col','accident','clean_title']
+
+for c in numeric_cols:
+    if c in df.columns:
+        df[c] = pd.to_numeric(df[c], errors='coerce')
+
+# Impute or drop extreme missing rows depending on missingness
+print(df.isnull().sum())
+
+# Example imputation strategy
+num_imputer = SimpleImputer(strategy='median')
+cat_imputer = SimpleImputer(strategy='most_frequent')
+
+# 3. Feature engineering (examples)
+# Age of car
+if 'model_year' in df.columns:
+    df['car_age'] = 2025 - df['model_year']  # adjust current year if needed
+
+# Optionally drop model (high cardinality) or keep with target-encoding
+high_card_cols = ['model']
+for c in high_card_cols:
+    if c in df.columns:
+        df.drop(columns=[c], inplace=True)
+
+# 4. Split
+X = df.drop(columns=['price'])
+y = df['price'].values
+
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+# 5. Preprocessing pipelines
+num_features = [c for c in X_train.columns if X_train[c].dtype in [np.float64, np.int64]]
+cat_features = [c for c in X_train.columns if c not in num_features]
+
+num_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler())
+])
+
+cat_transformer = Pipeline(steps=[
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('onehot', OneHotEncoder(handle_unknown='ignore', sparse=False))
+])
+
+preprocessor = ColumnTransformer(transformers=[
+    ('num', num_transformer, num_features),
+    ('cat', cat_transformer, cat_features)
+], remainder='drop')
+
+# 6. Models to try
+models = {
+    'LinearRegression': Pipeline([('preproc', preprocessor), ('model', LinearRegression())]),
+    'RandomForest': Pipeline([('preproc', preprocessor), ('model', RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1))])
+}
+
+# 7. Train and evaluate
+results = {}
+for name, pipe in models.items():
+    pipe.fit(X_train, y_train)
+    preds = pipe.predict(X_test)
+    mae = mean_absolute_error(y_test, preds)
+    mse = mean_squared_error(y_test, preds)
+    r2 = r2_score(y_test, preds)
+    results[name] = {'MAE': mae, 'MSE': mse, 'R2': r2}
+    print(f"{name} -> MAE: {mae:.2f}, MSE: {mse:.2f}, R2: {r2:.4f}")
+
+# 8. Feature importance (for RandomForest)
+rf = models['RandomForest'].named_steps['model']
+# To get feature names after ColumnTransformer:
+ohe_cols = []
+if 'cat' in preprocessor.named_transformers_:
+    cat_ohe = preprocessor.named_transformers_['cat'].named_steps['onehot']
+    try:
+        ohe_cols = list(cat_ohe.get_feature_names_out(cat_features))
+    except:
+        ohe_cols = []
+num_cols_after = num_features
+feature_names = num_cols_after + ohe_cols
+
+importances = rf.feature_importances_
+feat_imp = pd.Series(importances, index=feature_names).sort_values(ascending=False).head(20)
+print("Top features by importance:")
+print(feat_imp)
+
+# 9. Basic EDA suggestions (run separately)
+# Scatter price vs mileage
+if 'mileage' in df.columns:
+    plt.figure(figsize=(6,4))
+    plt.scatter(df['mileage'], df['price'], alpha=0.4)
+    plt.xlabel('Mileage')
+    plt.ylabel('Price')
+    plt.title('Price vs Mileage')
+    plt.show()
+
+# Boxplot price by brand (top 10 brands)
+if 'brand' in df.columns:
+    top_brands = df['brand'].value_counts().nlargest(10).index
+    plt.figure(figsize=(10,5))
+    sns.boxplot(x='brand', y='price', data=df[df['brand'].isin(top_brands)])
+    plt.xticks(rotation=45)
+    plt.title('Price distribution by top brands')
+    plt.show()
